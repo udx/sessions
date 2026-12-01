@@ -1273,6 +1273,25 @@ function aggregateSessionsByProject(sessions, source, encodedOf = session => ses
   return [...byProject.values()];
 }
 
+// The folder name reported for each of Claude's projects, by the project's
+// path: the name of a folder one of its sessions is listed from, one of
+// Claude Code's own before one inside the desktop app's storage, and of
+// several alike the first by name. The name is what -p takes, so it has to
+// be a folder that sessions of the project are listed from: one that holds
+// only an older copy of a session listed from elsewhere does not lend its
+// name, since a filter by it would find nothing.
+function claudeFolderNames(sessions) {
+  const names = new Map();
+  for (const session of sessions) {
+    const own = path.dirname(path.dirname(session.filePath)) === PROJECTS_DIR;
+    const known = names.get(session.project);
+    if (!known || (own !== known.own ? own : session.projectEncoded < known.name)) {
+      names.set(session.project, { name: session.projectEncoded, own });
+    }
+  }
+  return names;
+}
+
 async function getAllProjects(source = 'all') {
   const selected = parseSource(source);
   const include = (name) => selected === 'all' || selected === name;
@@ -1280,15 +1299,18 @@ async function getAllProjects(source = 'all') {
   // project here is what "list" files a session under: several Cowork
   // sessions that worked in one folder are one project, a transcript the
   // app keeps twice is counted once, and it is counted under the folder its
-  // session was given. The oldest session's folder name stands for the
-  // project. What discovery needs to find its way around stays out of what
-  // is reported.
+  // session was given. Which folder name is reported for a project does not
+  // depend on which of its sessions is oldest (see claudeFolderNames). What
+  // discovery needs to find its way around stays out of what is reported.
+  // (Oldest first, the order they have been counted in since 1.12.1, so
+  // projects whose paths sort alike stay in the order they had.)
   const claudeSessions = include('claude') ? (await getClaudeSessionFiles(null, { names: false })).reverse() : [];
+  const folderNames = claudeFolderNames(claudeSessions);
   const codexSessions = include('codex') ? await getCodexSessionFiles() : [];
   const kimiSessions = include('kimi') ? await getKimiSessionFiles() : [];
 
   const combined = [
-    ...aggregateSessionsByProject(claudeSessions, 'claude', session => session.projectEncoded),
+    ...aggregateSessionsByProject(claudeSessions, 'claude', session => folderNames.get(session.project).name),
     ...aggregateSessionsByProject(codexSessions, 'codex'),
     ...aggregateSessionsByProject(kimiSessions, 'kimi')
   ];

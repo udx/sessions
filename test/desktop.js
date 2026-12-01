@@ -423,6 +423,49 @@ const tieDirs = ['app-tie-one', 'app-tie-two'].map(name => path.join(root, name)
   write(path.join(two, `local_${unfiledUuid}.json`), record(unfiledUuid, { cliSessionId: UNFILED_ID, title: 'Retreat notes', lastActivityAt: now - 55_000 }));
 }
 
+// --- Claude Code's own directory on a machine where the terminal works in a
+// folder that Cowork sessions were given before, and where three of its
+// project folders are one path: the oldest session in the second by name,
+// the newest in the third ---
+
+const claudeShared = path.join(root, 'claude-shared');
+write(path.join(claudeShared, 'projects', '-Users-pat-Reports', '16161616-1111-4222-8333-161616161616.jsonl'), jsonl([
+  turn('user', 'Rename the report files by quarter.', -700, '/Users/pat/Reports'),
+  turn('assistant', 'Renamed.', -600, '/Users/pat/Reports')
+]), 10_000);
+const SHARED_IDS = ['17171717-1111-4222-8333-171717171717', '18181818-1111-4222-8333-181818181818', '19191919-1111-4222-8333-191919191919'];
+for (const [folder, id, age] of [['-work-app', SHARED_IDS[0], 12_000], ['-work-app-v1', SHARED_IDS[1], 900_000], ['-work-app-v2', SHARED_IDS[2], 5_000]]) {
+  write(path.join(claudeShared, 'projects', folder, `${id}.jsonl`), jsonl([
+    turn('user', 'Bump the build number.', -500, '/work/app'),
+    turn('assistant', 'Bumped.', -400, '/work/app')
+  ]), age);
+}
+
+// --- a data folder of the app with one Cowork session that was given that
+// same path before any of them. Its storage keeps the transcript in a folder
+// whose name sorts before every one of Claude Code's. ---
+
+const appWork = path.join(root, 'app-work');
+const WORK_ID = 'a2a2a2a2-0000-4222-8333-000000000016';
+{
+  const kept = path.join(appWork, 'local-agent-mode-sessions', account);
+  const workUuid = 'a2a2a2a2-aaaa-4bbb-8ccc-ccccccccccc8';
+  write(path.join(kept, `local_${workUuid}.json`), record(workUuid, { cliSessionId: WORK_ID, title: 'Build notes', userSelectedFolders: ['/work/app'] }));
+  write(path.join(kept, `local_${workUuid}`, '.claude', 'projects', '-sessions-kind-finch', `${WORK_ID}.jsonl`), jsonl([
+    turn('user', 'Write up how the build is cut.', -9_000, '/sessions/kind-finch', desktopMark),
+    turn('assistant', 'Written up.', -8_900, '/sessions/kind-finch', desktopMark)
+  ]), 2_000_000);
+}
+
+// --- Claude Code's own directory holding only an older copy of a transcript
+// that a Cowork session has, in the folder of the path that session was
+// given ---
+
+const claudeOlder = path.join(root, 'claude-older');
+write(path.join(claudeOlder, 'projects', '-Users-pat-Budget', `${SHORT_ID}.jsonl`), jsonl([
+  turn('user', 'Go through the budget and flag the okapi line.', -3_000, '/Users/pat/Budget', desktopMark)
+]), 600_000);
+
 // --- transcripts of a Cowork session that Claude Code's own directory holds
 // a newer copy of: the one its record names, and one it does not ---
 
@@ -767,6 +810,42 @@ await test('projects counts a folder once however many sessions worked in it', (
   const [first] = json(['projects', '--source', 'claude']);
   assert.deepEqual(Object.keys(first).sort(), ['encoded', 'path', 'sessionCount', 'source', 'totalSize']);
   assert.equal(ok(['projects', '--source', 'claude']).split('\n').filter(line => line.startsWith('/Users/pat/Reports ')).length, 1);
+});
+
+await test("the folder name reported for a project is one of Claude Code's own when sessions are listed from one, and -p takes it", () => {
+  const shared = { ...env, SESSIONS_CLAUDE_DIR: claudeShared };
+  const projects = json(['projects', '--source', 'claude'], shared);
+  const named = folder => projects.find(project => project.path === folder);
+  // What -p finds when the name is handed back to it.
+  const found = (name, vars) => json(['list', '-n', '100', '-p', name], vars).map(session => session.sessionId).sort();
+  // The terminal works in a folder that Cowork sessions were given before
+  // it: the project carries the name of the terminal's folder, which is
+  // there under Claude Code's directory, not the name of a sandbox.
+  assert.deepEqual([named('/Users/pat/Reports').encoded, named('/Users/pat/Reports').sessionCount], ['-Users-pat-Reports', 4]);
+  assert.deepEqual(found('-Users-pat-Reports', shared), ['16161616-1111-4222-8333-161616161616']);
+  // Three of Claude Code's folders that are one path: the first by name,
+  // whichever holds the oldest session or the newest.
+  assert.deepEqual([named('/work/app').encoded, named('/work/app').sessionCount], ['-work-app', 3]);
+  assert.deepEqual(found('-work-app', shared), SHARED_IDS);
+  // One of Claude Code's own comes before one of the app's whatever they
+  // are called: here the app's sorts first and holds the oldest session.
+  const withWork = { ...withoutApp, SESSIONS_CLAUDE_DIR: claudeShared, SESSIONS_CLAUDE_DESKTOP_DIR: appWork };
+  const work = json(['projects', '--source', 'claude'], withWork).find(project => project.path === '/work/app');
+  assert.deepEqual([work.encoded, work.sessionCount], ['-work-app', 4]);
+  assert.deepEqual(found('/work/app', withWork), [...SHARED_IDS, WORK_ID].sort());
+  // A folder only the app's sessions worked in has one of their names, the
+  // first by name as well, though that one's sessions are the newer.
+  assert.equal(json(['projects', '--source', 'claude']).find(project => project.path === '/Users/pat/Reports').encoded, '-sessions-brave-otter');
+  assert.equal(json(['projects', '--source', 'claude'], { ...withoutApp, SESSIONS_CLAUDE_DIR: path.join(root, 'no-claude'), SESSIONS_CLAUDE_DESKTOP_DIR: appWork })[0].encoded, '-sessions-kind-finch');
+  // The name is always a folder that sessions of the project are listed
+  // from. One of Claude Code's own that holds only an older copy of a
+  // session listed from the app's storage does not lend its name, since -p
+  // finds nothing there. The session is counted once and found once.
+  const older = { ...shortEnv, SESSIONS_CLAUDE_DIR: claudeOlder };
+  const budget = json(['projects', '--source', 'claude'], older).find(project => project.path === '/Users/pat/Budget');
+  assert.deepEqual([budget.encoded, budget.sessionCount], ['-private-var-empty', 2]);
+  assert.equal(found(budget.encoded, older).filter(id => id === SHORT_ID).length, 1);
+  assert.deepEqual(found('-Users-pat-Budget', older), []);
 });
 
 await test('uploads, plugins and caches beside them are not sessions', () => {

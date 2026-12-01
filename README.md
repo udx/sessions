@@ -394,6 +394,9 @@ Kimi Code sessions come in two on-disk generations, and both are read. Modern se
 
 ## Changelog
 
+### 1.12.2
+- `sessions projects --json` reports as a project's `encoded` the name of Claude Code's own folder for it when sessions of the project are listed from there, as 1.12.0 did, and of several folders alike the first by name. In 1.12.1 it was the folder name of the project's oldest session, which for a folder first used from Cowork is the name of a sandbox. The name is one `-p` takes
+
 ### 1.12.1
 - The Claude desktop app's sessions are found in every folder the app keeps its data in. It has more than one (`Claude`, `Claude-3p`, and more on Windows), and 1.12.0 did not look in all of them, so on a setup that uses another one no desktop session was found. Every one that exists is read now, with nothing to set up, and a transcript the app keeps in two of them, or that is also under Claude Code's own directory, is listed once
 - A Cowork session keeps its title and its folder when the app names the session's storage folder differently from its record, as newer versions of the app do. The two are paired by name or, failing that, by the transcripts the record lists. In 1.12.0 such a session was listed without a title, under the path it ran in. With an index, the next sync reads such a session again, so a search by project finds it under its folder
