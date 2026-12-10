@@ -24,10 +24,12 @@ const root = mkdtempSync(path.join(os.tmpdir(), 'sessions-server-'));
 const claudeDir = path.join(root, 'claude');
 const codexDir = path.join(root, 'codex');
 const kimiDir = path.join(root, 'kimi');
+const geminiDir = path.join(root, 'gemini');
 const now = Date.now();
 const CLAUDE_ID = 'aaaaaaaa-1111-4222-8333-aaaaaaaaaaaa';
 const CODEX_ID = '019f0000-1111-7222-8333-abcdefabcdef';
 const KIMI_ID = 'dddddddd-1111-4222-8333-dddddddddddd';
+const GEMINI_ID = 'ffffffff-1111-4222-8333-ffffffffffff';
 // A conversation Codex's desktop app started without a project: it ran in a
 // folder the app made for it.
 const LOOSE_ID = '019f0000-2222-7222-8333-abcdefabcdef';
@@ -52,6 +54,7 @@ const serverEnv = {
   SESSIONS_CLAUDE_DESKTOP_DIR: appDir,
   SESSIONS_CODEX_DIR: codexDir,
   SESSIONS_KIMI_DIR: kimiDir,
+  SESSIONS_GEMINI_DIR: geminiDir,
   SESSIONS_CONFIG: path.join(root, 'absent.yaml')
 };
 let serverProcess;
@@ -172,9 +175,20 @@ try {
     { type: 'context.append_loop_event', time: now - 6_900_000, event: { type: 'content.part', part: { type: 'text', text: 'Kimi response' } } },
     { type: 'context.append_loop_event', time: now - 6_800_000, event: { type: 'step.end' } }
   ]);
+  const geminiBucket = path.join(geminiDir, 'tmp', 'gemini-app');
+  mkdirSync(path.join(geminiBucket, 'chats'), { recursive: true });
+  writeFileSync(path.join(geminiBucket, '.project_root'), '/workspace/gemini\n');
+  const geminiFile = writeJsonl(path.join(geminiBucket, 'chats', `session-2026-11-07T00-00-${GEMINI_ID.slice(0, 8)}.jsonl`), [
+    { sessionId: GEMINI_ID, projectHash: 'abc', startTime: new Date(now - 7_200_000).toISOString(), lastUpdated: new Date(now - 7_200_000).toISOString(), kind: 'main' },
+    { id: 'ctx', timestamp: new Date(now - 7_200_000).toISOString(), type: 'user', content: [{ text: '<session_context>\nBootstrap context\n</session_context>' }] },
+    { id: 'u1', timestamp: new Date(now - 7_100_000).toISOString(), type: 'user', content: [{ text: 'Past Gemini prompt' }] },
+    { id: 'g1', timestamp: new Date(now - 7_000_000).toISOString(), type: 'gemini', model: 'gemini-test', content: 'Gemini response' },
+    { $set: { summary: 'Gemini dashboard fixture' } }
+  ]);
   const old = new Date(now - 7_200_000);
   utimesSync(codexFile, old, old);
   utimesSync(kimiFile, old, old);
+  utimesSync(geminiFile, old, old);
   const older = new Date(now - 9_000_000);
   utimesSync(looseFile, older, older);
   for (const file of coworkFiles) utimesSync(file, older, older);
@@ -184,15 +198,16 @@ try {
   assert.match(response.headers.get('cache-control'), /no-store/);
   const data = await response.json();
   assert.equal(data.activeMinutes, 15);
-  assert.equal(data.sessions.length, 8);
+  assert.equal(data.sessions.length, 9);
   assert.equal(data.sessions.filter(session => session.active).length, 1);
-  assert.equal(data.sessions.filter(session => !session.active).length, 7);
+  assert.equal(data.sessions.filter(session => !session.active).length, 8);
   assert.equal('insights' in data, false);
   console.log('  ✓ --serve returns active and past sessions');
 
   const claude = data.sessions.find(session => session.sessionId === CLAUDE_ID);
   const codex = data.sessions.find(session => session.sessionId === CODEX_ID);
   const kimi = data.sessions.find(session => session.source === 'kimi');
+  const gemini = data.sessions.find(session => session.source === 'gemini');
   assert.equal(claude.active, true);
   assert.equal(claude.project, '/workspace/claude');
   assert.equal(claude.messageCount, 3);
@@ -209,6 +224,15 @@ try {
   assert.equal(kimi.resumeCommand, `cd '/workspace/kimi' && kimi --session 'session_${KIMI_ID}'`);
   assert.equal(kimi.viewCommand, `sessions show 'kimi:${KIMI_ID}'`);
   assert.equal('filePath' in kimi, false);
+  assert.equal(gemini.active, false);
+  assert.equal(gemini.project, '/workspace/gemini');
+  assert.equal(gemini.title, 'Gemini dashboard fixture');
+  assert.equal(gemini.firstPrompt, 'Past Gemini prompt');
+  assert.equal(gemini.messageCount, 2);
+  assert.equal(gemini.model, 'gemini-test');
+  assert.equal(gemini.resumeCommand, `cd '/workspace/gemini' && gemini --resume '${GEMINI_ID}'`);
+  assert.equal(gemini.viewCommand, `sessions show 'gemini:${GEMINI_ID}'`);
+  assert.equal('filePath' in gemini, false);
   for (const session of data.sessions) {
     assert.equal(session.activity.length, 7);
     assert.equal(session.activity.reduce((sum, day) => sum + day.count, 0), session.sessionId === CLAUDE_ID ? 3 : 2);
@@ -221,7 +245,7 @@ try {
   const loose = data.sessions.find(session => session.sessionId === LOOSE_ID);
   assert.deepEqual([loose.noProject, loose.project], [true, LOOSE_DIR]);
   assert.equal(loose.resumeCommand, `cd '${LOOSE_DIR}' && codex resume '${LOOSE_ID}'`);
-  for (const session of [claude, codex, kimi]) assert.equal(session.noProject, false, session.source);
+  for (const session of [claude, codex, kimi, gemini]) assert.equal(session.noProject, false, session.source);
   // A Cowork session is filed under the folder it was given. One that was
   // given none ran in the app's own place, which is nobody's project.
   const given = data.sessions.find(session => session.sessionId === COWORK_FOLDER_ID);
@@ -293,6 +317,8 @@ try {
   assert.equal(earlier.nextBefore, 0);
   assert(earlier.messages[0].text.includes('local-command-caveat'));
   assert.equal(earlier.messages[1].text, 'Active Claude prompt');
+  const geminiMessages = await (await fetch(`${baseUrl}/api/sessions/gemini/${GEMINI_ID}/messages?limit=5`)).json();
+  assert.deepEqual(geminiMessages.messages.map(m => m.text), ['Past Gemini prompt', 'Gemini response']);
   assert.equal((await fetch(`${baseUrl}/api/sessions/claude/missing/messages`)).status, 404);
   console.log('  ✓ transcript previews page backward without hiding original messages');
 

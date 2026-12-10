@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -130,7 +130,7 @@ writeFixtures();
 
 const cleanEnv = { ...process.env };
 for (const key of Object.keys(cleanEnv)) {
-  if (key.startsWith('SESSIONS_') || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
+  if (key.startsWith('SESSIONS_') || key === 'GEMINI_CLI_HOME' || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
 }
 const baseEnv = {
   ...cleanEnv,
@@ -139,6 +139,7 @@ const baseEnv = {
   SESSIONS_CLAUDE_DIR: claudeDir,
   SESSIONS_CODEX_DIR: codexDir,
   SESSIONS_KIMI_DIR: kimiDir,
+  SESSIONS_GEMINI_DIR: path.join(root, 'gemini'),
   SESSIONS_CONFIG: path.join(root, 'absent-config.yaml')
 };
 
@@ -2205,6 +2206,7 @@ if (!liveUrl) {
         SESSIONS_CLAUDE_DIR: path.join(crowd, 'claude'),
         SESSIONS_CODEX_DIR: path.join(crowd, 'codex'),
         SESSIONS_KIMI_DIR: path.join(crowd, 'kimi'),
+        SESSIONS_GEMINI_DIR: path.join(crowd, 'gemini'),
         SESSIONS_CLAUDE_DESKTOP_DIR: crowdApp
       };
       try {
@@ -2216,6 +2218,112 @@ if (!liveUrl) {
       } finally {
         await cli(['sync', '--drop'], crowdEnv);
         rmSync(crowd, { recursive: true, force: true });
+      }
+    });
+
+    await test('Gemini CLI sessions sync, search by text/tool/title, isolate rewind labels, and block prune when unreadable', async () => {
+      const gemRoot = mkdtempSync(path.join(os.tmpdir(), 'sessions-es-gemini-'));
+      const gemId = '66778899-1111-4222-8333-667788990011';
+      const legacyId = '77889900-1111-4222-8333-778899001122';
+      const gemChats = path.join(gemRoot, 'gemini', 'tmp', 'gem-es', 'chats');
+      mkdirSync(gemChats, { recursive: true });
+      writeFileSync(path.join(gemRoot, 'gemini', 'tmp', 'gem-es', '.project_root'), '/workspace/gem-es\n');
+      const gemFile = path.join(gemChats, `session-2026-12-10T12-00-${gemId.slice(0, 8)}.jsonl`);
+      const legacyFile = path.join(gemChats, `session-2026-12-10T11-00-${legacyId.slice(0, 8)}.json`);
+      const initialRecords = [
+        { sessionId: gemId, projectHash: 'h', startTime: iso(-5_000), lastUpdated: iso(-4_000), kind: 'main' },
+        { id: 'ctx', timestamp: iso(-4_900), type: 'user', content: [{ text: '<session_context>\nIgnored bootstrap\n</session_context>' }] },
+        { id: 'u1', timestamp: iso(-4_800), type: 'user', content: [{ text: 'Check the juniper telemetry endpoint.' }] },
+        { id: 'g1', timestamp: iso(-4_700), type: 'gemini', model: 'gemini-test', content: 'Verified juniper metrics.', toolCalls: [{ id: 'tc1', name: 'run_shell_command', args: { command: 'curl /juniper/health' } }] },
+        { id: 'u-old', timestamp: iso(-4_600), type: 'user', content: [{ text: 'Original decision prompt at position two.' }] },
+        { $set: { summary: 'Juniper health audit' } }
+      ];
+      writeFileSync(gemFile, initialRecords.map(line => JSON.stringify(line)).join('\n') + '\n');
+      writeFileSync(legacyFile, JSON.stringify({
+        sessionId: legacyId,
+        projectHash: 'h',
+        startTime: iso(-6_000),
+        lastUpdated: iso(-5_500),
+        messages: [{ id: 'lu1', timestamp: iso(-5_500), type: 'user', content: 'Legacy json prune check.' }]
+      }));
+      const gemEnv = {
+        ...liveEnv,
+        SESSIONS_ES_INDEX: `${alias}-gemini`,
+        SESSIONS_CLAUDE_DIR: path.join(gemRoot, 'claude'),
+        SESSIONS_CODEX_DIR: path.join(gemRoot, 'codex'),
+        SESSIONS_KIMI_DIR: path.join(gemRoot, 'kimi'),
+        SESSIONS_GEMINI_DIR: path.join(gemRoot, 'gemini')
+      };
+      try {
+        const synced = await json(['sync'], gemEnv);
+        assert.equal(synced.sessions, 2);
+        assert.equal(synced.messages, 4);
+        assert.equal((await overview(['juniper telemetry', '--source', 'gemini'], gemEnv))[0].sessionId, gemId);
+        assert.equal((await overview(['juniper/health', '--tools', '--source', 'gemini'], gemEnv))[0].sessionId, gemId);
+        assert.equal((await overview(['health audit', '--source', 'gemini'], gemEnv))[0].type, 'title');
+        assert.equal((await json(['label', `gemini:${gemId}`, 'topic=telemetry'], gemEnv)).labels.topic, 'telemetry');
+
+        // Label message #2, then rewind #2 and replace it with a new Gemini message ID at #2.
+        assert.equal((await json(['label', `gemini:${gemId}`, '--message', '2', 'kind=decision'], gemEnv)).labels.kind, 'decision');
+        const rewoundRecords = [
+          ...initialRecords,
+          { $rewindTo: 'u-old' },
+          { id: 'u-new', timestamp: iso(-4_200), type: 'user', content: [{ text: 'Unrelated replacement prompt at position two.' }] }
+        ];
+        writeFileSync(gemFile, rewoundRecords.map(line => JSON.stringify(line)).join('\n') + '\n');
+        await json(['sync'], gemEnv);
+        // The rewound message's label must not transfer to the replacement message at seq 2.
+        assert.equal((await overview(['replacement prompt', '--label', 'kind=decision', '--source', 'gemini'], gemEnv)).length, 0);
+        assert.deepEqual((await json(['label', `gemini:${gemId}`, '--message', '2'], gemEnv)).labels, {});
+
+        // Interrupted sync recovery: an orphaned Gemini message doc with no session
+        // checkpoint must be removed when a retry indexes a replacement at the same seq.
+        const orphanId = '88990011-1111-4222-8333-889900112233';
+        const orphanKey = `gemini:${orphanId}`;
+        const gemClient = createClient({ url: liveUrl });
+        await gemClient.request('PUT', `/${synced.index}/_doc/${encodeURIComponent(`${orphanKey}:m_orphaned-1`)}`, {
+          query: { refresh: 'true' },
+          body: {
+            kind: 'message',
+            session_key: orphanKey,
+            session_id: orphanId,
+            short_id: orphanId.slice(0, 8),
+            source: 'gemini',
+            project: '/workspace/gem-es',
+            role: 'user',
+            seq: 0,
+            has_text: true,
+            text: 'Orphaned pre-rewind cobalt turn.'
+          }
+        });
+        writeFileSync(path.join(gemChats, `session-2026-12-10T12-05-${orphanId.slice(0, 8)}.jsonl`), [
+          { sessionId: orphanId, projectHash: 'h', startTime: iso(-3_000), lastUpdated: iso(-2_000), kind: 'main' },
+          { id: 'replaced-1', timestamp: iso(-2_500), type: 'user', content: [{ text: 'Replacement post-rewind amber turn.' }] }
+        ].map(line => JSON.stringify(line)).join('\n') + '\n');
+        await json(['sync'], gemEnv);
+        assert.equal((await overview(['cobalt', '--source', 'gemini'], gemEnv)).length, 0);
+        assert.equal((await overview(['amber', '--source', 'gemini'], gemEnv))[0].sessionId, orphanId);
+
+        // Unreadable JSONL and legacy JSON transcripts must block sync --prune and preserve labels.
+        if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+          chmodSync(gemFile, 0o000);
+          chmodSync(legacyFile, 0o000);
+          try {
+            const refused = await cli(['sync', '--prune'], gemEnv);
+            assert.equal(refused.status, 1);
+            assert.match(refused.stderr, /Could not read/);
+            assert.match(refused.stderr, /Not pruning:/);
+          } finally {
+            chmodSync(gemFile, 0o644);
+            chmodSync(legacyFile, 0o644);
+          }
+          // Session label and legacy session remain intact in ES.
+          assert.equal((await json(['label', `gemini:${gemId}`], gemEnv)).labels.topic, 'telemetry');
+          assert.equal((await overview(['prune check', '--source', 'gemini'], gemEnv))[0].sessionId, legacyId);
+        }
+      } finally {
+        await cli(['sync', '--drop'], gemEnv);
+        rmSync(gemRoot, { recursive: true, force: true });
       }
     });
 

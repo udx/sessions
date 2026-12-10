@@ -294,13 +294,19 @@ writeJsonl(path.join(kimiDir, 'user-history', `${md5('/workspace/shared')}.jsonl
   { content: '/model' }
 ]);
 
+const cleanEnv = { ...process.env };
+for (const key of Object.keys(cleanEnv)) {
+  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key === 'CODEX_HOME' || key === 'KIMI_CODE_HOME' || key === 'GEMINI_CLI_HOME' || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
+}
+
 const baseEnv = {
-  ...process.env,
+  ...cleanEnv,
   NO_COLOR: '1',
   TZ: 'UTC',
   SESSIONS_CLAUDE_DIR: claudeDir,
   SESSIONS_CODEX_DIR: codexDir,
   SESSIONS_KIMI_DIR: kimiDir,
+  SESSIONS_GEMINI_DIR: path.join(root, 'empty-gemini'),
   // These tests cover the file-scan search, whatever the developer has configured.
   SESSIONS_SEARCH_BACKEND: 'local'
 };
@@ -342,8 +348,8 @@ function test(name, fn) {
 
 console.log('\ndual-source fixtures');
 
-test('help advertises Claude, Codex, and Kimi', () => {
-  assert.match(run(['--help']), /Claude Code, Codex, and Kimi/);
+test('help advertises Claude, Codex, Kimi, and Gemini CLI', () => {
+  assert.match(run(['--help']), /Claude Code, Codex, Kimi, and Gemini CLI/);
   assert.match(run(['list', '--help']), /--source/);
 });
 
@@ -598,7 +604,8 @@ test('all JSON commands return arrays against empty roots', () => {
     ...baseEnv,
     SESSIONS_CLAUDE_DIR: path.join(emptyRoot, 'claude'),
     SESSIONS_CODEX_DIR: path.join(emptyRoot, 'codex'),
-    SESSIONS_KIMI_DIR: path.join(emptyRoot, 'kimi')
+    SESSIONS_KIMI_DIR: path.join(emptyRoot, 'kimi'),
+    SESSIONS_GEMINI_DIR: path.join(emptyRoot, 'gemini')
   };
   for (const args of [
     ['list'], ['projects'], ['search', 'needle'], ['history'], ['recap'], ['activity']
@@ -862,7 +869,7 @@ writeJsonl(path.join(queuedDir, 'projects', '-workspace-queued', `${QUEUED_ID}.j
   { type: 'attachment', timestamp: iso(-2_300), attachment: { type: 'environment', prompt: 'Queued midturn needle that is not a command.' } },
   claudeMessage('assistant', 'Done.', -2_200, { cwd: '/workspace/queued' })
 ]);
-const queuedEnv = { ...baseEnv, SESSIONS_CLAUDE_DIR: queuedDir, SESSIONS_CODEX_DIR: path.join(root, 'none'), SESSIONS_KIMI_DIR: path.join(root, 'none') };
+const queuedEnv = { ...baseEnv, SESSIONS_CLAUDE_DIR: queuedDir, SESSIONS_CODEX_DIR: path.join(root, 'none'), SESSIONS_KIMI_DIR: path.join(root, 'none'), SESSIONS_GEMINI_DIR: path.join(root, 'none') };
 
 test('queued prompts are read as user messages, in order', () => {
   const messages = json(['show', QUEUED_ID], queuedEnv);
@@ -890,6 +897,242 @@ test('queued prompts are searchable and counted, notifications are not', () => {
   assert.match(run(['show', QUEUED_ID, '--user-only'], queuedEnv), /Queued midturn needle as blocks\./);
   assert.match(run(['export', QUEUED_ID, '-f', 'text'], queuedEnv), /\[YOU\][^\n]*\nQueued midturn needle as a string\./);
   assert.equal(json(['recap', '--days', '1'], queuedEnv)[0].prompts.length, 4);
+});
+
+console.log('\ngemini source');
+
+const geminiDir = path.join(root, 'gemini');
+const GEMINI_ID = '11223344-1111-4222-8333-112233445566';
+const GEMINI_LEGACY_ID = '55667788-1111-4222-8333-556677889900';
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+
+mkdirSync(geminiDir, { recursive: true });
+writeFileSync(path.join(geminiDir, 'projects.json'), JSON.stringify({
+  projects: {
+    '/workspace/shared': 'shared',
+    '/workspace/gemini-legacy': 'gemini-legacy'
+  }
+}));
+// Modern JSONL session with .project_root, <session_context>, duplicate id updates,
+// toolCalls + $patch functionCall (should not duplicate tool_use), pure functionResponse user turn,
+// $rewindTo truncation, malformed trailing line, and $set summary title.
+mkdirSync(path.join(geminiDir, 'tmp', 'shared', 'chats'), { recursive: true });
+writeFileSync(path.join(geminiDir, 'tmp', 'shared', '.project_root'), '/workspace/shared\n');
+const geminiMain = writeJsonl(
+  path.join(geminiDir, 'tmp', 'shared', 'chats', `session-2026-12-10T12-00-${GEMINI_ID.slice(0, 8)}.jsonl`),
+  [
+    { sessionId: GEMINI_ID, projectHash: sha256('/workspace/shared'), startTime: iso(-9_000), lastUpdated: iso(-9_000), kind: 'main' },
+    { id: 'u0', timestamp: iso(-8_900), type: 'user', content: [{ text: '<session_context>\nGemini bootstrap context should stay hidden.\n</session_context>' }] },
+    { id: 'u1', timestamp: iso(-8_800), type: 'user', content: [{ text: 'Check Gemini deploy checklist.' }] },
+    { id: 'g1', timestamp: iso(-8_700), type: 'gemini', model: 'gemini-4-neon', content: '' },
+    { id: 'g1', timestamp: iso(-8_650), type: 'gemini', model: 'gemini-4-neon', content: '', toolCalls: [{ id: 'tc1', name: 'run_shell_command', args: { command: 'npm run deploy-check' }, status: 'scheduled' }] },
+    { id: 'g1', timestamp: iso(-8_600), type: 'gemini', model: 'gemini-4-neon', content: 'Running deploy verification.', toolCalls: [{ id: 'tc1', name: 'run_shell_command', args: { command: 'npm run deploy-check' }, status: 'success', result: [{ functionResponse: { response: { output: 'ok' } } }] }] },
+    { $patch: { updates: [{ id: 'g1', content: [{ text: 'Running deploy verification.' }, { functionCall: { name: 'run_shell_command', args: { command: 'npm run deploy-check' } } }] }] } },
+    { id: 'u-tool', timestamp: iso(-8_550), type: 'user', content: [{ functionResponse: { id: 'tc1', name: 'run_shell_command', response: { output: 'tool output only' } } }] },
+    { $patch: { updates: [{ id: 'u-tool', content: [{ functionResponse: { id: 'tc1', name: 'run_shell_command', response: { output: 'tool output only' } } }, { text: '[Binary content omitted from previous turn to conserve memory]' }] }] } },
+    { id: 'info1', timestamp: iso(-8_520), type: 'info', content: 'Status banner ignored' },
+    { id: 'u-rewound', timestamp: iso(-8_500), type: 'user', content: [{ text: 'Rewound prompt that must vanish.' }] },
+    { id: 'g-rewound', timestamp: iso(-8_450), type: 'gemini', model: 'gemini-4-neon', content: 'Rewound reply.' },
+    { $rewindTo: 'u-rewound' },
+    { id: 'u2', timestamp: iso(-8_400), type: 'user', content: [{ text: 'Confirm gemini needle in final reply.' }] },
+    { id: 'g2', timestamp: iso(-8_300), type: 'gemini', model: 'gemini-4-neon', content: 'Confirmed gemini needle is ready.' },
+    { $set: { summary: 'Gemini deploy checklist verification' } }
+  ],
+  true
+);
+touch(geminiMain, -1_500);
+
+// Legacy .json session under a SHA-256 hash folder resolved through projects.json.
+const legacyHash = sha256('/workspace/gemini-legacy');
+mkdirSync(path.join(geminiDir, 'tmp', legacyHash, 'chats'), { recursive: true });
+const geminiLegacy = path.join(geminiDir, 'tmp', legacyHash, 'chats', `session-2026-05-01T10-00-${GEMINI_LEGACY_ID.slice(0, 8)}.json`);
+writeFileSync(geminiLegacy, JSON.stringify({
+  sessionId: GEMINI_LEGACY_ID,
+  projectHash: legacyHash,
+  startTime: iso(-20_000),
+  lastUpdated: iso(-19_000),
+  summary: 'Legacy Gemini JSON session',
+  messages: [
+    { id: 'lu1', timestamp: iso(-19_500), type: 'user', content: 'Read legacy gemini json format.' },
+    { id: 'lg1', timestamp: iso(-19_000), type: 'gemini', model: 'gemini-2.5-pro', content: 'Legacy json transcript loaded.' }
+  ]
+}));
+touch(geminiLegacy, -6_000);
+
+// Prompt history in logs.json.
+writeFileSync(path.join(geminiDir, 'tmp', 'shared', 'logs.json'), JSON.stringify([
+  { sessionId: GEMINI_ID, messageId: 0, type: 'user', message: '<session_context>\nIgnored history bootstrap\n</session_context>', timestamp: iso(-8_900) },
+  { sessionId: GEMINI_ID, messageId: 1, type: 'user', message: 'Gemini history needle prompt', timestamp: iso(-8_800) }
+]));
+
+const geminiEnv = { ...baseEnv, SESSIONS_GEMINI_DIR: geminiDir };
+
+test('list discovers modern JSONL and legacy JSON Gemini sessions with resolved projects and titles', () => {
+  const data = json(['list', '--source', 'gemini', '--full', '--limit', '20'], geminiEnv);
+  assert.equal(data.length, 2);
+  const modern = data.find(item => item.sessionId === GEMINI_ID);
+  const legacy = data.find(item => item.sessionId === GEMINI_LEGACY_ID);
+  assert(modern);
+  assert.equal(modern.source, 'gemini');
+  assert.equal(modern.shortId, GEMINI_ID.replace(/-/g, '').slice(0, 8));
+  assert.equal(modern.project, '/workspace/shared');
+  assert.equal(modern.title, 'Gemini deploy checklist verification');
+  assert.equal(modern.named, true);
+  assert.equal(modern.firstPrompt, 'Check Gemini deploy checklist.');
+  assert.equal(modern.model, 'gemini-4-neon');
+  assert.equal(modern.userCount, 2);
+  assert.equal(modern.assistantCount, 2);
+  assert(legacy);
+  assert.equal(legacy.project, '/workspace/gemini-legacy');
+  assert.equal(legacy.title, 'Legacy Gemini JSON session');
+  assert.equal(legacy.firstPrompt, 'Read legacy gemini json format.');
+  assert.equal(legacy.model, 'gemini-2.5-pro');
+});
+
+test('show replays Gemini JSONL updates, patches, rewinds, and filters internal turns', () => {
+  const messages = json(['show', `gemini:${GEMINI_ID}`], geminiEnv);
+  assert.equal(messages.length, 4);
+  assert.deepEqual(messages.map(m => m.type), ['user', 'assistant', 'user', 'assistant']);
+  const toolBlocks = messages[1].message.content.filter(b => b.type === 'tool_use');
+  assert.equal(toolBlocks.length, 1, 'toolCalls + patched functionCall should not duplicate tool_use');
+  assert.equal(toolBlocks[0].name, 'run_shell_command');
+  assert.equal(toolBlocks[0].input.command, 'npm run deploy-check');
+  const allText = JSON.stringify(messages);
+  assert.equal(allText.includes('Gemini bootstrap context'), false);
+  assert.equal(allText.includes('Rewound prompt'), false);
+  assert.equal(allText.includes('tool output only'), false);
+  assert.match(run(['show', GEMINI_ID], geminiEnv), /Title: Gemini deploy checklist verification/);
+  assert.match(run(['show', GEMINI_ID], geminiEnv), /Gemini \(gemini-4-neon\)/);
+});
+
+test('search finds Gemini messages, tool calls, and titles while skipping rewound/bootstrap text', () => {
+  const msgHits = json(['search', 'gemini needle', '--source', 'gemini'], geminiEnv);
+  assert.equal(msgHits.length, 1);
+  assert.equal(msgHits[0].sessionId, GEMINI_ID);
+
+  const toolHits = json(['search', 'deploy-check', '--source', 'gemini', '--tools'], geminiEnv);
+  assert.equal(toolHits.length, 1);
+  assert.equal(toolHits[0].sessionId, GEMINI_ID);
+
+  const titleHits = json(['search', 'checklist verification', '--source', 'gemini'], geminiEnv);
+  assert.equal(titleHits.length, 1);
+  assert.equal(titleHits[0].type, 'title');
+  assert.equal(titleHits[0].title, 'Gemini deploy checklist verification');
+
+  assert.equal(json(['search', 'Rewound prompt', '--source', 'gemini', '--literal'], geminiEnv).length, 0);
+  assert.equal(json(['search', 'Gemini bootstrap context', '--source', 'gemini', '--literal'], geminiEnv).length, 0);
+});
+
+test('projects, history, recap, activity, export, and GEMINI_CLI_HOME work for Gemini', () => {
+  const shared = json(['projects'], geminiEnv).find(p => p.path === '/workspace/shared');
+  assert(shared);
+  assert.equal(shared.sources.gemini, 1);
+  assert.equal(shared.sources.claude, 1);
+
+  const hist = json(['history', '--source', 'gemini'], geminiEnv);
+  assert.equal(hist.length, 1);
+  assert.equal(hist[0].display, 'Gemini history needle prompt');
+  assert.equal(hist[0].projectPath, '/workspace/shared');
+
+  const recap = json(['recap', '--source', 'gemini', '--days', '1'], geminiEnv);
+  assert(recap.some(item => item.sessionId === GEMINI_ID && item.prompts.length === 2));
+
+  const activity = json(['activity', '--source', 'gemini', '--days', '1'], geminiEnv);
+  assert(activity.some(item => item.project === '/workspace/shared'));
+
+  assert.match(run(['export', `gemini:${GEMINI_ID}`, '-f', 'text'], geminiEnv), /\[GEMINI \(gemini-4-neon\)\]/);
+
+  // GEMINI_CLI_HOME points to the parent directory containing .gemini, and SESSIONS_GEMINI_DIR takes precedence.
+  const cliHomeRoot = path.join(root, 'gemini-cli-home');
+  const cliHomeBucket = path.join(cliHomeRoot, '.gemini', 'tmp', 'home-proj', 'chats');
+  mkdirSync(cliHomeBucket, { recursive: true });
+  writeFileSync(path.join(cliHomeRoot, '.gemini', 'tmp', 'home-proj', '.project_root'), '/workspace/from-cli-home\n');
+  writeJsonl(path.join(cliHomeBucket, 'session-2026-12-10T12-05-abcdef01.jsonl'), [
+    { sessionId: 'abcdef01-1111-4222-8333-abcdef012345', projectHash: 'h', startTime: iso(-1_000), lastUpdated: iso(-1_000), kind: 'main' },
+    { id: 'u1', timestamp: iso(-900), type: 'user', content: [{ text: 'Loaded via GEMINI_CLI_HOME.' }] }
+  ]);
+  const homeEnv = { ...baseEnv, GEMINI_CLI_HOME: cliHomeRoot };
+  delete homeEnv.SESSIONS_GEMINI_DIR;
+  assert.equal(json(['list', '--source', 'gemini'], homeEnv)[0].project, '/workspace/from-cli-home');
+  homeEnv.SESSIONS_GEMINI_DIR = path.join(root, 'missing-gemini');
+  assert.deepEqual(json(['list', '--source', 'gemini'], homeEnv), []);
+});
+
+test('Gemini result-only toolCalls patches keep recorded calls, corrupt legacy JSON never throws, and mid-file summaries are found', () => {
+  const edgeRoot = path.join(root, 'gemini-edge');
+  const patchId = '22334455-1111-4222-8333-223344556677';
+  const midSummaryId = '33445566-1111-4222-8333-334455667788';
+  const unmappedDir = path.join(edgeRoot, 'tmp', 'unmapped-bucket', 'chats');
+  mkdirSync(unmappedDir, { recursive: true });
+  // Corrupt legacy .json in a bucket with no .project_root or projects.json entry.
+  writeFileSync(path.join(unmappedDir, 'session-2026-05-01T00-00-broken99.json'), '{truncated');
+
+  // Tool-only Gemini message with two recorded calls and a result-only $patch for one.
+  writeJsonl(path.join(unmappedDir, `session-2026-12-10T12-10-${patchId.slice(0, 8)}.jsonl`), [
+    { sessionId: patchId, projectHash: 'h', startTime: iso(-4_000), lastUpdated: iso(-3_000), kind: 'main' },
+    { id: 'u1', timestamp: iso(-3_900), type: 'user', content: [{ text: 'Run checks.' }] },
+    {
+      id: 'g1',
+      timestamp: iso(-3_800),
+      type: 'gemini',
+      model: 'gemini-4-neon',
+      content: '',
+      toolCalls: [
+        { id: 'tc1', name: 'run_shell_command', args: { command: 'npm run lint-alpha' }, status: 'scheduled' },
+        { id: 'tc2', name: 'read_file', args: { file_path: 'src/beta.js' }, status: 'scheduled' }
+      ]
+    },
+    { $patch: { updates: [{ id: 'g1', toolCalls: [{ id: 'tc1', result: [{ functionResponse: { response: { output: 'ok' } } }] }] }] } }
+  ]);
+
+  // Mid-file $set.summary sitting more than 64 KiB from both start and end,
+  // with a >16 KiB header line and a single multi-chunk (>192 KiB) record.
+  const pad = 'x'.repeat(24_000);
+  const bigLine = 'b'.repeat(200_000);
+  const manyDirs = Array.from({ length: 80 }, (_, idx) => `/workspace/long-project-directory-path-${String(idx).padStart(3, '0')}/${'sub/'.repeat(60)}app`);
+  writeJsonl(path.join(unmappedDir, `session-2026-12-10T12-11-${midSummaryId.slice(0, 8)}.jsonl`), [
+    { sessionId: midSummaryId, projectHash: 'h', startTime: iso(-5_000), lastUpdated: iso(-2_000), kind: 'main', directories: manyDirs },
+    { id: 'u0', timestamp: iso(-4_900), type: 'user', content: [{ text: `Opening ${pad}` }] },
+    { id: 'g0', timestamp: iso(-4_800), type: 'gemini', model: 'gemini-4-neon', content: `Reply ${pad}` },
+    { id: 'u1', timestamp: iso(-4_700), type: 'user', content: [{ text: `Middle ${pad}` }] },
+    { $set: { summary: 'Midfile summary beyond sixty-four kilobytes' } },
+    { id: 'g1', timestamp: iso(-4_600), type: 'gemini', model: 'gemini-4-neon', content: `BigRecord ${bigLine}` }
+  ]);
+
+  // A $set.summary line split directly across the 64 KiB chunk boundary from the end.
+  const splitSummaryId = '44556677-1111-4222-8333-445566778899';
+  const splitLine = JSON.stringify({ $set: { summary: 'Boundary split summary title' } });
+  const tailTarget = 65_536 - Math.floor(splitLine.length / 2);
+  const fillerMsg = JSON.stringify({ id: 'g-tail', timestamp: iso(-4_200), type: 'gemini', model: 'gemini-4-neon', content: 'z'.repeat(tailTarget) });
+  const splitRecords = [
+    JSON.stringify({ sessionId: splitSummaryId, projectHash: 'h', startTime: iso(-5_000), lastUpdated: iso(-2_000), kind: 'main' }),
+    JSON.stringify({ id: 'u0', timestamp: iso(-4_900), type: 'user', content: [{ text: 'Split test prompt.' }] }),
+    splitLine,
+    fillerMsg
+  ];
+  writeFileSync(
+    path.join(unmappedDir, `session-2026-12-10T12-12-${splitSummaryId.slice(0, 8)}.jsonl`),
+    splitRecords.join('\n') + '\n'
+  );
+
+  const edgeEnv = { ...baseEnv, SESSIONS_GEMINI_DIR: edgeRoot };
+  const listed = json(['list', '--source', 'gemini'], edgeEnv);
+  assert.equal(listed.some(s => s.sessionId === patchId), true);
+  const mid = listed.find(s => s.sessionId === midSummaryId);
+  assert(mid);
+  assert.equal(mid.title, 'Midfile summary beyond sixty-four kilobytes');
+  assert.equal(json(['search', 'sixty-four kilobytes', '--source', 'gemini'], edgeEnv)[0].type, 'title');
+  const split = listed.find(s => s.sessionId === splitSummaryId);
+  assert(split);
+  assert.equal(split.title, 'Boundary split summary title');
+
+  const msgs = json(['show', `gemini:${patchId}`], edgeEnv);
+  const tools = msgs[1].message.content.filter(b => b.type === 'tool_use');
+  assert.deepEqual(tools.map(t => t.name), ['run_shell_command', 'read_file']);
+  assert.equal(tools[0].input.command, 'npm run lint-alpha');
+  assert.equal(tools[1].input.file_path, 'src/beta.js');
+  assert.equal(json(['search', 'lint-alpha', '--source', 'gemini', '--tools'], edgeEnv)[0].sessionId, patchId);
+  assert.equal(json(['search', 'src/beta.js', '--source', 'gemini', '--tools'], edgeEnv)[0].sessionId, patchId);
 });
 
 rmSync(root, { recursive: true, force: true });

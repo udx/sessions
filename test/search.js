@@ -301,7 +301,7 @@ writeSession('-work-blog', OLD_ID, [
 
 const cleanEnv = { ...process.env };
 for (const key of Object.keys(cleanEnv)) {
-  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
+  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key === 'GEMINI_CLI_HOME' || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
 }
 const env = {
   ...cleanEnv,
@@ -310,6 +310,7 @@ const env = {
   SESSIONS_CLAUDE_DIR: claudeDir,
   SESSIONS_CODEX_DIR: path.join(root, 'codex'),
   SESSIONS_KIMI_DIR: path.join(root, 'kimi'),
+  SESSIONS_GEMINI_DIR: path.join(root, 'gemini'),
   SESSIONS_CONFIG: path.join(root, 'absent.yaml')
 };
 

@@ -1,7 +1,7 @@
 {
   "name": "@udx/sessions",
-  "version": "1.12.2",
-  "description": "Search, browse, export, and monitor Claude Code, Codex, and Kimi sessions from the CLI or a local dashboard. Built for agents to recall and hand off work, with optional Elasticsearch-backed search.",
+  "version": "1.13.0",
+  "description": "Search, browse, export, and monitor Claude Code, Codex, Kimi, and Gemini CLI sessions from the CLI or a local dashboard. Built for agents to recall and hand off work, with optional Elasticsearch-backed search.",
   "main": "index.js",
   "type": "module",
   "bin": {
@@ -16,6 +16,8 @@
     "codex",
     "kimi",
     "kimi-code",
+    "gemini",
+    "gemini-cli",
     "sessions",
     "transcripts",
     "search",

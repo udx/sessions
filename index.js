@@ -15,6 +15,7 @@ import { HIGHLIGHT_OPEN, HIGHLIGHT_CLOSE } from './lib/query.js';
 import { desktopDataDirs, desktopNote, findCoworkSessions, holdsATranscript, namedDesktopDirs, namedFolderTrouble, readCodeRecords, readsUsualDesktopDirs } from './lib/desktop.js';
 import { isConversationFolder } from './lib/projects.js';
 import { createFrameWatch } from './lib/zstd-frames.js';
+import { geminiDir, getGeminiHistoryEntries, getGeminiSessionFiles, streamGeminiMessages } from './lib/gemini.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(await fs.readFile(path.join(__dirname, 'package.json'), 'utf8'));
@@ -28,13 +29,14 @@ const CODEX_HISTORY_FILE = path.join(CODEX_DIR, 'history.jsonl');
 const KIMI_ROOTS = process.env.SESSIONS_KIMI_DIR
   ? [process.env.SESSIONS_KIMI_DIR]
   : [path.join(os.homedir(), '.kimi-code'), path.join(os.homedir(), '.kimi')];
-const VALID_SOURCES = new Set(['all', 'claude', 'codex', 'kimi']);
+const GEMINI_DIR = geminiDir();
+const VALID_SOURCES = new Set(['all', 'claude', 'codex', 'kimi', 'gemini']);
 const c = chalk;
 
 function parseSource(value) {
   const source = String(value || 'all').toLowerCase();
   if (!VALID_SOURCES.has(source)) {
-    throw new InvalidArgumentError('source must be one of: all, claude, codex, kimi');
+    throw new InvalidArgumentError('source must be one of: all, claude, codex, kimi, gemini');
   }
   return source;
 }
@@ -42,12 +44,14 @@ function parseSource(value) {
 function sourceTag(source) {
   if (source === 'codex') return c.magenta('[codex]');
   if (source === 'kimi') return c.whiteBright('[kimi]');
+  if (source === 'gemini') return c.cyan('[gemini]');
   return c.blue('[claude]');
 }
 
 function speakerName(source) {
   if (source === 'codex') return 'Codex';
   if (source === 'kimi') return 'Kimi';
+  if (source === 'gemini') return 'Gemini';
   return 'Claude';
 }
 
@@ -1236,15 +1240,16 @@ async function getKimiHistoryWorkDirMap() {
 }
 
 
-// subagents: also return Claude subagent transcripts, which search, show,
-// export, label and sync read, and listings leave out.
+// subagents: also return Claude and Gemini subagent transcripts, which search,
+// show, export, label and sync read, and listings leave out.
 async function getSessionFiles(projectFilter = null, source = 'all', { subagents = false } = {}) {
   const selected = parseSource(source);
   const include = (name) => selected === 'all' || selected === name;
   const groups = await Promise.all([
     include('claude') ? getClaudeSessionFiles(projectFilter, { subagents }) : [],
     include('codex') ? getCodexSessionFiles(projectFilter) : [],
-    include('kimi') ? getKimiSessionFiles(projectFilter) : []
+    include('kimi') ? getKimiSessionFiles(projectFilter) : [],
+    include('gemini') ? getGeminiSessionFiles(GEMINI_DIR, { projectFilter, subagents, listNoting, statNoting, noteUnreadable: noteUnreadableFolder, makeShortId }) : []
   ]);
   const sessions = groups.flat().sort((a, b) => b.modifiedAt - a.modifiedAt);
   // A folder an app made for one conversation is nobody's project, whatever
@@ -1308,11 +1313,13 @@ async function getAllProjects(source = 'all') {
   const folderNames = claudeFolderNames(claudeSessions);
   const codexSessions = include('codex') ? await getCodexSessionFiles() : [];
   const kimiSessions = include('kimi') ? await getKimiSessionFiles() : [];
+  const geminiSessions = include('gemini') ? await getGeminiSessionFiles(GEMINI_DIR, { names: false, listNoting, statNoting, noteUnreadable: noteUnreadableFolder, makeShortId }) : [];
 
   const combined = [
     ...aggregateSessionsByProject(claudeSessions, 'claude', session => folderNames.get(session.project).name),
     ...aggregateSessionsByProject(codexSessions, 'codex'),
-    ...aggregateSessionsByProject(kimiSessions, 'kimi')
+    ...aggregateSessionsByProject(kimiSessions, 'kimi'),
+    ...aggregateSessionsByProject(geminiSessions, 'gemini')
   ];
   if (selected !== 'all') return combined.sort((a, b) => a.path.localeCompare(b.path));
 
@@ -1428,7 +1435,7 @@ function claudeQueuedPrompt(data) {
   };
 }
 
-async function streamSessionMessages(session, callback) {
+async function streamSessionMessages(session, callback, { throwOnReadError = false } = {}) {
   if (session.source === 'claude') {
     await streamLines(session.filePath, (data) => {
       if (data.type === 'attachment') {
@@ -1451,6 +1458,11 @@ async function streamSessionMessages(session, callback) {
         if (callback(message) === true) return true;
       }
     });
+    return;
+  }
+
+  if (session.source === 'gemini') {
+    await streamGeminiMessages(session, callback, { throwOnReadError, warnUnreadable });
     return;
   }
 
@@ -1647,6 +1659,10 @@ async function getHistoryEntries(source = 'all') {
     }
   }
 
+  if (include('gemini')) {
+    entries.push(...await getGeminiHistoryEntries(GEMINI_DIR, { timestampDate, listNoting }));
+  }
+
   return entries.sort((a, b) => {
     const aTime = timestampDate(a.timestamp || a.ts)?.getTime() || 0;
     const bTime = timestampDate(b.timestamp || b.ts)?.getTime() || 0;
@@ -1657,7 +1673,7 @@ async function getHistoryEntries(source = 'all') {
 function findSessions(sessions, rawIdFragment) {
   let idFragment = rawIdFragment;
   let source = null;
-  const qualified = rawIdFragment.match(/^(claude|codex|kimi):(.+)$/i);
+  const qualified = rawIdFragment.match(/^(claude|codex|kimi|gemini):(.+)$/i);
   if (qualified) {
     source = qualified[1].toLowerCase();
     idFragment = qualified[2];
@@ -1976,7 +1992,7 @@ async function refreshIfStale(elastic, client, config, snapshot) {
         keep: es.keep,
         sessions: waiting.length === 0 ? everything : taken,
         allSessionKeys: everything.map(sessionKey),
-        reader: { streamSessionMessages, extractTextContent, isDisplayPrompt },
+        reader: { streamSessionMessages: (session, callback) => streamSessionMessages(session, callback, { throwOnReadError: true }), extractTextContent, isDisplayPrompt },
         scope: { source: 'all', project: null, since: null },
         toolVersion: pkg.version,
         appVisible,
@@ -2540,7 +2556,7 @@ async function runSync(opts) {
       keep: es.keep,
       sessions,
       allSessionKeys: everything.map(sessionKey),
-      reader: { streamSessionMessages, extractTextContent, isDisplayPrompt },
+      reader: { streamSessionMessages: (session, callback) => streamSessionMessages(session, callback, { throwOnReadError: true }), extractTextContent, isDisplayPrompt },
       scope: { source: opts.source, project: opts.project || null, since: since ? since.toISOString() : null },
       toolVersion: pkg.version,
       appVisible: (await desktopSessions()).visible,
@@ -2636,7 +2652,11 @@ async function runLabel(sessionId, pairs, opts) {
     if (!session) failWith(`Session not found: ${sessionId}`);
 
     const key = sessionKey(session);
-    const id = opts.message === undefined ? key : `${key}:${opts.message}`;
+    let id = opts.message === undefined ? key : `${key}:${opts.message}`;
+    if (opts.message !== undefined && session.source === 'gemini') {
+      id = await elastic.findMessageDocId(client, snapshot.index, key, opts.message);
+      if (!id) failWith(`${key} has no indexed message ${opts.message}`);
+    }
     const changing = Object.keys(set).length > 0 || remove.length > 0;
     const labels = changing
       ? await elastic.updateLabels(client, snapshot.index, id, { set, remove })
@@ -2778,7 +2798,7 @@ async function runInit(opts) {
 
   const installed = results.filter(result => result.change !== 'not installed');
   if (installed.length === 0) {
-    failWith('No Claude Code, Codex or Kimi Code installation was found, so there is nothing to tell.');
+    failWith('No Claude Code, Codex, Kimi Code or Gemini CLI installation was found, so there is nothing to tell.');
   }
   if (results.some(result => result.change === 'failed')) process.exit(1);
   if (opts.json || opts.dryRun) return;
@@ -2792,7 +2812,7 @@ if (process.argv[2] === '--serve') process.argv[2] = 'serve';
 
 program
   .name('sessions')
-  .description('Search and browse Claude Code, Codex, and Kimi session transcripts')
+  .description('Search and browse Claude Code, Codex, Kimi, and Gemini CLI session transcripts')
   .version(pkg.version)
   .option('--serve', 'Start the local web dashboard (alias for serve)')
   .addHelpText('after', `
@@ -2824,8 +2844,8 @@ program
   .option('--days <n>', 'Sessions from last N days')
   .option('--full', 'Show full message counts (slower)')
   .option('--preview', 'Show first few prompts per session')
-  .option('--subagents', 'Include Claude subagent transcripts')
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--subagents', 'Include subagent transcripts')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .option('--json', 'Output JSON')
   .action(async (opts) => {
     let sessions = await getSessionFiles(opts.project, opts.source, { subagents: Boolean(opts.subagents) });
@@ -2921,7 +2941,7 @@ program
   .option('--since <date>', 'Only search sessions modified since date (YYYY-MM-DD)')
   .option('--days <n>', 'Only search sessions from last N days')
   .option('--preview', 'Show first few prompts per matched session')
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .option('--role <role>', 'Only match messages from: user or assistant', parseRole)
   .option('--session <id>', 'Every match inside one session, in the order it was said')
   .option('--per-session <n>', 'Matches shown per session (default: 1)', parseCount)
@@ -2962,7 +2982,7 @@ program
   .option('--offset <n>', 'Skip first N messages', '0')
   .option('--around <position>', 'Show the conversation around a message position (the #N search prints)', parseSeq)
   .option('-C, --context <n>', 'Messages before and after --around', parseCount, 3)
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .option('--json', 'Output JSON')
   .action(async (sessionId, opts) => {
     if (opts.userOnly && opts.assistantOnly) {
@@ -3093,7 +3113,7 @@ program
 program
   .command('projects')
   .description('List all projects with session data')
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .option('--json', 'Output JSON')
   .action(async (opts) => {
     const projects = await getAllProjects(opts.source);
@@ -3126,7 +3146,7 @@ program
   .description('Export a session transcript')
   .option('-f, --format <fmt>', 'Output format: md, json, text', 'md')
   .option('-o, --output <file>', 'Write to file instead of stdout')
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .action(async (sessionId, opts) => {
     if (!['md', 'json', 'text'].includes(opts.format)) {
       console.error(c.red(`Unsupported format: ${opts.format}. Use md, json, or text.`));
@@ -3210,7 +3230,7 @@ program
   .option('-s, --search <query>', 'Filter by prompt text')
   .option('-p, --project <path>', 'Filter by project path')
   .option('--days <n>', 'Entries from last N days')
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .option('--json', 'Output JSON')
   .action(async (opts) => {
     let filtered = await getHistoryEntries(opts.source);
@@ -3263,7 +3283,7 @@ program
   .option('-n, --limit <n>', 'Max sessions to include', '10')
   .option('--days <n>', 'Sessions from last N days', '14')
   .option('--prompts <n>', 'Max user prompts per session', '8')
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .option('--json', 'Output JSON')
   .action(async (opts) => {
     const days = parseInt(opts.days);
@@ -3371,7 +3391,7 @@ program
   .option('--days <n>', 'Activity from last N days', '7')
   .option('-n, --limit <n>', 'Max sessions', '30')
   .option('-p, --project <path>', 'Filter by project path')
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .option('--json', 'Output JSON')
   .action(async (opts) => {
     const days = parseInt(opts.days);
@@ -3441,7 +3461,7 @@ program
 program
   .command('init')
   .description('Tell your agents about sessions: keep a short note in each one\'s global instructions')
-  .option('--agent <name>', 'Only this agent: claude, codex, or kimi (repeatable)', collectOption)
+  .option('--agent <name>', 'Only this agent: claude, codex, kimi, or gemini (repeatable)', collectOption)
   .option('--print', 'Print the note instead of writing it anywhere')
   .option('--dry-run', 'Show what would change without writing')
   .option('--remove', 'Remove the note again')
@@ -3452,6 +3472,7 @@ a short managed block to the instructions each installed agent already reads:
   Claude Code   ~/.claude/CLAUDE.md
   Codex         ~/.codex/AGENTS.md
   Kimi Code     ~/.kimi-code/AGENTS.md
+  Gemini CLI    ~/.gemini/GEMINI.md
 Everything outside the block is left alone, and running it again updates the
 block in place. For a project-level file, paste the output of --print.`)
   .action(runInit);
@@ -3462,7 +3483,7 @@ program
   .option('-p, --project <path>', 'Only sync sessions whose project path matches')
   .option('--since <date>', 'Only sync sessions modified since date (YYYY-MM-DD)')
   .option('--days <n>', 'Only sync sessions from last N days')
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .option('--es-url <url>', 'Elasticsearch URL (default: SESSIONS_ES_URL or ~/.sessions/config.yaml)')
   .option('--index <name>', 'Alias and snapshot prefix (default: sessions)')
   .option('--keep <n>', 'Snapshots to keep after syncing (default: 1)', parseCount)
@@ -3487,7 +3508,7 @@ program
   .description('Show or set labels on an indexed session (key=value ...)')
   .option('--remove <key>', 'Remove a label (repeatable)', collectOption)
   .option('--message <seq>', 'Label one message, by the position search reports', parseSeq)
-  .option('--source <source>', 'Session source: all, claude, codex, or kimi', parseSource, 'all')
+  .option('--source <source>', 'Session source: all, claude, codex, kimi, or gemini', parseSource, 'all')
   .option('--json', 'Output JSON')
   .addHelpText('after', `
 Labels are free-form classification stored in Elasticsearch. They survive

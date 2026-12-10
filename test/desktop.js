@@ -491,7 +491,7 @@ write(path.join(claudeBeside, 'projects', '-sessions-quiet-heron', `${COWORK_CHA
 
 const cleanEnv = { ...process.env };
 for (const key of Object.keys(cleanEnv)) {
-  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key.startsWith('XDG_') || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
+  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key.startsWith('XDG_') || key === 'GEMINI_CLI_HOME' || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
 }
 const withoutApp = {
   ...cleanEnv,
@@ -500,6 +500,7 @@ const withoutApp = {
   SESSIONS_CLAUDE_DIR: claudeDir,
   SESSIONS_CODEX_DIR: path.join(root, 'codex'),
   SESSIONS_KIMI_DIR: path.join(root, 'kimi'),
+  SESSIONS_GEMINI_DIR: path.join(root, 'gemini'),
   SESSIONS_CONFIG: path.join(root, 'absent.yaml')
 };
 const env = { ...withoutApp, SESSIONS_CLAUDE_DESKTOP_DIR: appDir };
@@ -518,6 +519,7 @@ const atHome = {
   CLAUDE_CONFIG_DIR: claudeDir,
   SESSIONS_CODEX_DIR: path.join(root, 'codex'),
   SESSIONS_KIMI_DIR: path.join(root, 'kimi'),
+  SESSIONS_GEMINI_DIR: path.join(root, 'gemini'),
   SESSIONS_CONFIG: path.join(root, 'absent.yaml')
 };
 // The tool finds a home directory through HOME everywhere but on Windows.

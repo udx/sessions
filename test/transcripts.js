@@ -166,8 +166,24 @@ if (canCompress) {
 
 const cleanEnv = { ...process.env };
 for (const key of Object.keys(cleanEnv)) {
-  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
+  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key === 'GEMINI_CLI_HOME' || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
 }
+const geminiDir = path.join(root, 'gemini');
+const GEMINI_PARENT = '44444444-1111-4222-8333-444444444444';
+const GEMINI_SUBAGENT = '55555555-1111-4222-8333-555555555555';
+write(path.join(geminiDir, 'tmp', 'gem-proj', '.project_root'), '/work/gem-proj\n', 60_000);
+write(path.join(geminiDir, 'tmp', 'gem-proj', 'chats', `session-2026-07-04T00-00-${GEMINI_PARENT.slice(0, 8)}.jsonl`), jsonl([
+  { sessionId: GEMINI_PARENT, projectHash: 'h1', startTime: iso(-60_000), lastUpdated: iso(-50_000), kind: 'main' },
+  { id: 'm1', timestamp: iso(-55_000), type: 'user', content: [{ text: 'Coordinate the Gemini migration.' }] },
+  { id: 'm2', timestamp: iso(-50_000), type: 'gemini', model: 'gemini-test', content: 'Delegating investigation.' }
+]), 60_000);
+write(path.join(geminiDir, 'tmp', 'gem-proj', 'chats', GEMINI_PARENT, `${GEMINI_SUBAGENT}.jsonl`), jsonl([
+  { sessionId: GEMINI_SUBAGENT, projectHash: 'h1', startTime: iso(-54_000), lastUpdated: iso(-52_000), kind: 'subagent', directories: ['/work/gem-proj'] },
+  { id: 's1', timestamp: iso(-53_000), type: 'user', content: [{ text: 'Check the axolotl config file.' }] },
+  { id: 's2', timestamp: iso(-52_000), type: 'gemini', model: 'gemini-test', content: 'Found axolotl setting in config.' },
+  { $set: { summary: '### Full subagent report\nNot a short title' } }
+]), 55_000);
+
 const baseEnv = {
   ...cleanEnv,
   NO_COLOR: '1',
@@ -175,6 +191,7 @@ const baseEnv = {
   SESSIONS_CLAUDE_DIR: claudeDir,
   SESSIONS_CODEX_DIR: codexDir,
   SESSIONS_KIMI_DIR: path.join(root, 'kimi'),
+  SESSIONS_GEMINI_DIR: geminiDir,
   SESSIONS_CONFIG: path.join(root, 'absent.yaml')
 };
 const cli = (args, env = baseEnv) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env, timeout: 30_000, maxBuffer: 1 << 28 });
@@ -365,6 +382,55 @@ if (canCompress) {
 } else {
   skip('compressed rollouts', 'this Node has no Zstandard support and zstd is not installed');
 }
+
+console.log('\nGemini subagent transcripts');
+
+test('Gemini subagents stay out of listings unless --subagents, are searchable, and open by ID', () => {
+  const listed = json(['list', '--source', 'gemini']);
+  assert.deepEqual(listed.map(s => s.sessionId), [GEMINI_PARENT]);
+  const all = json(['list', '--source', 'gemini', '--subagents']);
+  assert.deepEqual(all.map(s => s.sessionId).sort(), [GEMINI_PARENT, GEMINI_SUBAGENT].sort());
+  const sub = all.find(s => s.sessionId === GEMINI_SUBAGENT);
+  assert.equal(sub.subagent, true);
+  assert.equal(sub.parentSessionId, GEMINI_PARENT);
+  assert.equal(sub.project, '/work/gem-proj');
+  assert.equal(sub.title, undefined, 'subagent $set.summary is not treated as a title');
+
+  const hits = json(['search', 'axolotl', '--source', 'gemini']);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].sessionId, GEMINI_SUBAGENT);
+  assert.equal(hits[0].subagent, true);
+  assert.equal(hits[0].parentSessionId, GEMINI_PARENT);
+
+  const shown = ok(['show', GEMINI_SUBAGENT]);
+  assert.match(shown, new RegExp(`Subagent of: ${GEMINI_PARENT}`));
+  assert.match(shown, /Found axolotl setting in config\./);
+});
+
+test('Gemini JSONL keeps records containing U+2028/U+2029 and subagent inherits its own directories when parent is unmapped', () => {
+  const UNMAPPED_PARENT = '66666666-1111-4222-8333-666666666666';
+  const UNMAPPED_CHILD = '77777777-1111-4222-8333-777777777777';
+  const chats = path.join(geminiDir, 'tmp', 'opaque-bucket', 'chats');
+  write(path.join(chats, `session-2026-07-05T00-00-${UNMAPPED_PARENT.slice(0, 8)}.jsonl`), [
+    JSON.stringify({ sessionId: UNMAPPED_PARENT, projectHash: 'h2', startTime: iso(-40_000), lastUpdated: iso(-35_000), kind: 'main' }),
+    `{"id":"u1","timestamp":"${iso(-39_000)}","type":"user","content":[{"text":"Plain opener."}]}`,
+    `{"id":"u2","timestamp":"${iso(-38_000)}","type":"user","content":[{"text":"Line\u2028separator needle."}]}`,
+    `{"id":"g2","timestamp":"${iso(-37_000)}","type":"gemini","model":"gemini-test","content":"Paragraph\u2029separator reply."}`
+  ].join('\n') + '\n', 40_000);
+  write(path.join(chats, UNMAPPED_PARENT, `${UNMAPPED_CHILD}.jsonl`), jsonl([
+    { sessionId: UNMAPPED_CHILD, projectHash: 'h2', startTime: iso(-36_000), lastUpdated: iso(-35_000), kind: 'subagent', directories: ['/work/from-child-header'] },
+    { id: 'c1', timestamp: iso(-35_500), type: 'user', content: [{ text: 'Inspect unmapped child dir.' }] }
+  ]), 35_000);
+
+  const msgs = json(['show', `gemini:${UNMAPPED_PARENT}`]);
+  assert.equal(msgs.length, 3);
+  assert.equal(msgs[1].message.content[0].text, 'Line\u2028separator needle.');
+  assert.equal(msgs[2].message.content[0].text, 'Paragraph\u2029separator reply.');
+
+  const child = json(['list', '--source', 'gemini', '--subagents']).find(s => s.sessionId === UNMAPPED_CHILD);
+  assert(child);
+  assert.equal(child.project, '/work/from-child-header');
+});
 
 rmSync(root, { recursive: true, force: true });
 const skipNote = skipped > 0 ? `, ${skipped} skipped` : '';

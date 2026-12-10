@@ -50,6 +50,7 @@
   --tag-claude: #8fb8ff;
   --tag-codex: #d3a4f2;
   --tag-kimi: #f3f5f8;
+  --tag-gemini: #6ee7d8;
   --bar: #353b45;
   --bar-today: #7d838f;
   --bar-empty: #181b21;
@@ -72,6 +73,7 @@
     --tag-claude: #1d4fd0;
     --tag-codex: #8a35b5;
     --tag-kimi: #0c0e12;
+    --tag-gemini: #0e7490;
     --bar: #bcc2cc;
     --bar-today: #677080;
     --bar-empty: #e0e4ea;
@@ -256,6 +258,10 @@ input:focus-visible {
 
 .tag-kimi {
   color: var(--tag-kimi);
+}
+
+.tag-gemini {
+  color: var(--tag-gemini);
 }
 
 /* Toolbar */

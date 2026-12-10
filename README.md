@@ -1,10 +1,10 @@
 # Sessions
 
-Search, browse, export, and monitor Claude Code, Codex, and Kimi session transcripts from the command line or a local web dashboard.
+Search, browse, export, and monitor Claude Code, Codex, Kimi, and Gemini CLI session transcripts from the command line or a local web dashboard.
 
 Website: [sessions.tools](https://sessions.tools), with a search you can try in the page.
 
-Sessions reads the local transcripts stored by Claude Code, Codex, and Kimi Code and provides full-text search, filtering, recap, and export across all three tools. Commands search all sources by default; use `--source claude`, `--source codex`, or `--source kimi` to narrow them.
+Sessions reads the local transcripts stored by Claude Code, Codex, Kimi Code, and Gemini CLI and provides full-text search, filtering, recap, and export across all four tools. Commands search all sources by default; use `--source claude`, `--source codex`, `--source kimi`, or `--source gemini` to narrow them.
 
 It is built to be run by the agents themselves: one agent can find what another did last week, pick up a session where it stopped, or check how a problem was solved before asking you again. [Tell your agents about it](#tell-your-agents-about-it) with one command.
 
@@ -18,6 +18,7 @@ Search works out of the box by reading the transcript files. Point it at an Elas
 | Claude desktop app | Code tab: `~/.claude/projects/`, with the titles the app shows. Cowork: the app's own data folder | |
 | Codex | `~/.codex/sessions/` and `~/.codex/archived_sessions/`, plain or compressed | `~/.codex/history.jsonl` |
 | Kimi Code | `~/.kimi-code/sessions/` and `~/.kimi/sessions/` (legacy) | `~/.kimi-code/user-history/` and `~/.kimi/user-history/` |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/`, including subagent transcripts | `~/.gemini/tmp/<project>/logs.json` |
 
 ## Installation
 
@@ -30,7 +31,7 @@ npm install -g @udx/sessions
 An agent that has never heard of `sessions` will not use it, and one that only knows the name spends its first calls on `--help`. Add a short note to the instructions each agent already reads:
 
 ```bash
-sessions init              # Claude Code, Codex and Kimi Code, whichever are installed
+sessions init              # Claude Code, Codex, Kimi Code and Gemini CLI, whichever are installed
 sessions init --dry-run    # show what would change
 sessions init --agent codex
 sessions init --remove     # take the note out again
@@ -41,6 +42,7 @@ sessions init --remove     # take the note out again
 | Claude Code | `~/.claude/CLAUDE.md` |
 | Codex | `~/.codex/AGENTS.md` |
 | Kimi Code | `~/.kimi-code/AGENTS.md` |
+| Gemini CLI | `~/.gemini/GEMINI.md` |
 
 The note is a block of about ten lines between `<!-- sessions:start -->` and `<!-- sessions:end -->`. Everything outside it is left alone, and running `sessions init` again updates it in place. For a project-level file such as a repository's `AGENTS.md`, paste the output of `sessions init --print`.
 
@@ -56,7 +58,7 @@ sessions serve --port 4220 --open
 sessions serve --active-minutes 30
 ```
 
-Open `http://127.0.0.1:4220` to browse all active and past sessions, in a dark or light interface that follows your system. A rail on the left filters by agent and by project, each with a count. Sessions that ran in no project are filed together under **No project**, at the end: the conversations Codex's desktop app starts without a project, each in a folder it makes for that one conversation, and Cowork sessions that were given no folder. The list shows each session's agent, prompt or title, short ID, model, project folder, message count, seven-day activity and last activity. Filter by status, agent, project, or search text. Select a title to reveal its full first prompt, additional details, and recent conversation with formatted Markdown links, lists, code, and tables; load earlier messages inline without leaving the list. Raw HTML remains escaped text and unsafe links are blocked. Expanded rows stay open during refreshes. **Copy command** copies the native CLI command (`claude --resume`, `codex resume`, or `kimi --session`) with the correct project directory.
+Open `http://127.0.0.1:4220` to browse all active and past sessions, in a dark or light interface that follows your system. A rail on the left filters by agent and by project, each with a count. Sessions that ran in no project are filed together under **No project**, at the end: the conversations Codex's desktop app starts without a project, each in a folder it makes for that one conversation, and Cowork sessions that were given no folder. The list shows each session's agent, prompt or title, short ID, model, project folder, message count, seven-day activity and last activity. Filter by status, agent, project, or search text. Select a title to reveal its full first prompt, additional details, and recent conversation with formatted Markdown links, lists, code, and tables; load earlier messages inline without leaving the list. Raw HTML remains escaped text and unsafe links are blocked. Expanded rows stay open during refreshes. **Copy command** copies the native CLI command (`claude --resume`, `codex resume`, `kimi --session`, or `gemini --resume`) with the correct project directory.
 
 The page refreshes every 60 seconds and on demand. Sessions modified within the last 15 minutes count as active; archived sessions always count as past. Metadata is cached by transcript modification time and size, so refreshes only reread changed sessions. The server binds to localhost by default because session metadata is private. Use `--host` only if you understand the exposure, `--port 0` to choose a free port, and `--open` to launch a browser. Press Ctrl+C to stop the server.
 
@@ -70,9 +72,9 @@ sessions list --since 2026-01-01 --full
 sessions list --subagents
 ```
 
-Claude subagent transcripts are left out of listings unless you pass `--subagents`. Search always reads them.
+Subagent transcripts (Claude Code and Gemini CLI) are left out of listings unless you pass `--subagents`. Search always reads them.
 
-A session that has a name is listed by it, with the prompt it began with beside it. Names come from the Claude desktop app, from Kimi Code, and from `/rename` in Claude Code. A subagent is listed with what it was asked to do, which is a description and not a name. Sessions of the desktop app are marked `(desktop)`, or `(desktop cowork)` for the Cowork tab.
+A session that has a name is listed by it, with the prompt it began with beside it. Names come from the Claude desktop app, from Kimi Code, from Gemini CLI session summaries, and from `/rename` in Claude Code. A subagent is listed with what it was asked to do, which is a description and not a name. Sessions of the desktop app are marked `(desktop)`, or `(desktop cowork)` for the Cowork tab.
 
 ### Search transcripts
 
@@ -118,7 +120,7 @@ c9d8e7f6 [claude] /work/shop-api (desktop) title 3 hours ago #0
 
 The name speaks only for a session none of whose messages match: a session that a message brings up is listed once, for that message. With an index, up to three sessions found by name come first and are counted with the rest. When more than one row is asked for, at least one stays with the messages that matched; with `-n 1` the name is the answer.
 
-Other filters: `--role user` or `--role assistant` for who said it, `--tool Bash` for messages that called a tool, `-C 2` to print the neighboring messages, labeled `[you]`, `[claude]`, `[codex]`, or `[kimi]`. Matches inside a Claude subagent's transcript are marked `(subagent of <session>)`.
+Other filters: `--role user` or `--role assistant` for who said it, `--tool Bash` for messages that called a tool, `-C 2` to print the neighboring messages, labeled `[you]`, `[claude]`, `[codex]`, `[kimi]`, or `[gemini]`. Matches inside a subagent's transcript are marked `(subagent of <session>)`.
 
 Without an index the scan stops once it has found `-n` sessions, and says so: `Newest 10 matching sessions (read 37 of 412 sessions, newest first)`. Raise `-n`, or narrow with `-p`, `--days` or `--since`, to go further back.
 
@@ -138,9 +140,9 @@ The `--preview` flag shows a compact list of the first few prompts, useful for q
 
 `--around <position>` opens the conversation at one message and shows `-C` messages on either side (default 3). Positions count every user and assistant message from 0, which is the `#N` that search prints next to each match. The output ends with the commands for the page before and after.
 
-Claude and Kimi short IDs use the first 8 UUID characters. Codex short IDs use the first 12 because its time-ordered UUIDs commonly share their first 8. If an ID exists in multiple sources, qualify it as `claude:<id>`, `codex:<id>`, or `kimi:<id>`. A full ID works too, and so does Kimi's `session_<id>` form.
+Claude, Kimi, and Gemini short IDs use the first 8 UUID characters. Codex short IDs use the first 12 because its time-ordered UUIDs commonly share their first 8. If an ID exists in multiple sources, qualify it as `claude:<id>`, `codex:<id>`, `kimi:<id>`, or `gemini:<id>`. A full ID works too, and so does Kimi's `session_<id>` form.
 
-A Claude subagent transcript opens like any session, by the ID search shows for it. Its header names the session it worked for.
+A subagent transcript opens like any session, by the ID search shows for it. Its header names the session it worked for.
 
 ### List projects
 
@@ -287,12 +289,12 @@ Browsing commands support `--json` for machine-readable output; `export` uses `-
 
 | Option | Commands | Description |
 |--------|----------|-------------|
-| `--source <source>` | list, search, show, projects, export, history, recap, activity, sync, label | Search `all`, `claude`, `codex`, or `kimi` sessions (default `all`) |
-| `--agent <name>` | init | Only this agent: `claude`, `codex`, or `kimi` (repeatable) |
+| `--source <source>` | list, search, show, projects, export, history, recap, activity, sync, label | Search `all`, `claude`, `codex`, `kimi`, or `gemini` sessions (default `all`) |
+| `--agent <name>` | init | Only this agent: `claude`, `codex`, `kimi`, or `gemini` (repeatable) |
 | `--print` | init | Print the note instead of writing it |
 | `--dry-run` | init, sync | Show what would change without writing |
 | `--remove` | init | Remove the note from the agents' instructions |
-| `--subagents` | list | Include Claude subagent transcripts |
+| `--subagents` | list | Include subagent transcripts |
 | `--serve` | top level | Start the web dashboard (alias for `serve`) |
 | `--host <host>` | serve | Host to bind (default `127.0.0.1`) |
 | `-p, --port <port>` | serve | Port to listen on (default `4220`; `0` chooses a free port) |
@@ -348,7 +350,7 @@ Results from an index add `score`, and `sessionLabels` and `labels` when somethi
 
 ## Configuration
 
-Sessions respects `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. Tests and custom integrations can override the roots directly with `SESSIONS_CLAUDE_DIR`, `SESSIONS_CODEX_DIR`, and `SESSIONS_KIMI_DIR` (the Kimi override takes a single root; by default both `~/.kimi-code` and the legacy `~/.kimi` are scanned). The dashboard is local-only and does not require API keys or send session data to external services.
+Sessions respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `GEMINI_CLI_HOME`. Tests and custom integrations can override the roots directly with `SESSIONS_CLAUDE_DIR`, `SESSIONS_CODEX_DIR`, `SESSIONS_KIMI_DIR`, and `SESSIONS_GEMINI_DIR` (the Kimi override takes a single root; by default both `~/.kimi-code` and the legacy `~/.kimi` are scanned). The dashboard is local-only and does not require API keys or send session data to external services.
 
 Settings are kept in `~/.sessions/config.yaml` (`SESSIONS_CONFIG` points at a different file). Nothing needs one: without the file, Sessions reads the usual places and searches the transcript files. Elasticsearch settings come from command-line flags, then environment variables, then the file:
 
@@ -392,7 +394,16 @@ Claude Code deletes transcripts after 30 days unless `cleanupPeriodDays` in `~/.
 
 Kimi Code sessions come in two on-disk generations, and both are read. Modern sessions live under `~/.kimi-code/sessions/wd_<slug>_<hash>/session_<uuid>/`; the project path and title come from `state.json` and the transcript is reconstructed from the main agent's event-sourced `agents/main/wire.jsonl` (user inputs from `context.append_message` events with `origin.kind: user`, assistant output grouped per step, model from `llm.request`). Legacy sessions under `~/.kimi/sessions/<md5(workdir)>/<uuid>/` are read from the ready-made `context.jsonl`, with the project path resolved through `kimi.json`'s `work_dirs` or, failing that, the session's system prompt. Kimi's `user-history` files carry no timestamps, so those history entries sort after timestamped ones; thinking blocks, tool results, and injected system reminders are never shown or searched.
 
+Gemini CLI stores transcripts per project under `~/.gemini/tmp/<project>/chats/`, both modern append-only `session-*.jsonl` logs (replaying updated message IDs, `$patch` updates, `$rewindTo` truncations, and `$set` summaries) and legacy `session-*.json` files, along with subagent transcripts under `chats/<session-id>/`. Project paths come from `.project_root` or `~/.gemini/projects.json` (including legacy SHA-256 bucket names), and prompt history comes from `tmp/<project>/logs.json`. Auto-injected `<session_context>` setup blocks and tool-return turns are left out of transcripts and search.
+
 ## Changelog
+
+### 1.13.0
+- Added Gemini CLI (`gemini`) session discovery, search, show, export, recap, activity, projects, history, sync, and dashboard support
+- Reads both modern append-only `session-*.jsonl` transcripts (replaying updated message IDs, `$patch` updates, `$rewindTo` truncations, and `$set` summaries) and legacy `session-*.json` transcripts under `~/.gemini/tmp/<project>/chats/`, plus subagent transcripts under `chats/<session-id>/`
+- Resolves Gemini project paths from `.project_root`, `~/.gemini/projects.json` (including legacy SHA-256 bucket folders), `history/<project>/.project_root`, or transcript headers, and reads prompt history from `logs.json`
+- Filters out auto-injected `<session_context>` / `<hook_context>` setup blocks, tool-return turns, and omitted-binary placeholders while keeping tool calls searchable with `--tools`
+- Extended `--source`, qualified IDs (`gemini:<id>`), `sessions init` (`~/.gemini/GEMINI.md`), `sessions guide`, `GEMINI_CLI_HOME` / `SESSIONS_GEMINI_DIR`, and the dashboard (`[gemini]` tag and `gemini --resume` copy command)
 
 ### 1.12.2
 - `sessions projects --json` reports as a project's `encoded` the name of Claude Code's own folder for it when sessions of the project are listed from there, as 1.12.0 did, and of several folders alike the first by name. In 1.12.1 it was the folder name of the project's oldest session, which for a folder first used from Cowork is the name of a sandbox. The name is one `-p` takes
@@ -506,7 +517,7 @@ Kimi Code sessions come in two on-disk generations, and both are read. Modern se
 
 ## How it works
 
-Claude Code stores each session under `~/.claude/projects/<encoded-project>/`. Codex stores active rollouts under `~/.codex/sessions/YYYY/MM/DD/` and plain archived rollouts under `~/.codex/archived_sessions/`. Kimi Code stores sessions per working directory under `~/.kimi-code/sessions/` (and legacy `~/.kimi/sessions/`). Sessions normalizes all three formats while streaming files line by line. Project paths are resolved from Claude's session metadata, Codex's canonical `session_meta` record, or Kimi's `state.json` / `kimi.json` metadata.
+Claude Code stores each session under `~/.claude/projects/<encoded-project>/`. Codex stores active rollouts under `~/.codex/sessions/YYYY/MM/DD/` and plain archived rollouts under `~/.codex/archived_sessions/`. Kimi Code stores sessions per working directory under `~/.kimi-code/sessions/` (and legacy `~/.kimi/sessions/`). Gemini CLI stores sessions per project under `~/.gemini/tmp/<project>/chats/`. Sessions normalizes all four formats while streaming files line by line. Project paths are resolved from Claude's session metadata, Codex's canonical `session_meta` record, Kimi's `state.json` / `kimi.json` metadata, or Gemini's `.project_root` / `projects.json`.
 
 ## Source and history
 

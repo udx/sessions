@@ -32,7 +32,7 @@ function test(name, fn) {
 
 const cleanEnv = { ...process.env };
 for (const key of Object.keys(cleanEnv)) {
-  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key === 'CODEX_HOME' || key === 'KIMI_CODE_HOME' || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
+  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key === 'CODEX_HOME' || key === 'KIMI_CODE_HOME' || key === 'GEMINI_CLI_HOME' || key === 'ELASTICSEARCH_URL') delete cleanEnv[key];
 }
 function homes(name) {
   const base = path.join(root, name);
@@ -41,12 +41,14 @@ function homes(name) {
     claude: path.join(base, 'claude'),
     codex: path.join(base, 'codex'),
     kimi: path.join(base, 'kimi'),
+    gemini: path.join(base, 'gemini'),
     env: {
       ...cleanEnv,
       NO_COLOR: '1',
       SESSIONS_CLAUDE_DIR: path.join(base, 'claude'),
       SESSIONS_CODEX_DIR: path.join(base, 'codex'),
       SESSIONS_KIMI_DIR: path.join(base, 'kimi'),
+      SESSIONS_GEMINI_DIR: path.join(base, 'gemini'),
       SESSIONS_CONFIG: path.join(base, 'absent.yaml')
     }
   };
@@ -105,11 +107,14 @@ test('each agent has one global file, and its home can move', () => {
   assert.deepEqual(targets.map(target => [target.agent, target.file]), [
     ['claude', '/home/pat/.claude/CLAUDE.md'],
     ['codex', '/home/pat/.codex/AGENTS.md'],
-    ['kimi', '/home/pat/.kimi-code/AGENTS.md']
+    ['kimi', '/home/pat/.kimi-code/AGENTS.md'],
+    ['gemini', '/home/pat/.gemini/GEMINI.md']
   ]);
   assert.equal(targets[1].shadowedBy, '/home/pat/.codex/AGENTS.override.md');
-  const moved = agentTargets({ CLAUDE_CONFIG_DIR: '/c', CODEX_HOME: '/x', KIMI_CODE_HOME: '/k' }, '/home/pat');
-  assert.deepEqual(moved.map(target => target.file), ['/c/CLAUDE.md', '/x/AGENTS.md', '/k/AGENTS.md']);
+  const moved = agentTargets({ CLAUDE_CONFIG_DIR: '/c', CODEX_HOME: '/x', KIMI_CODE_HOME: '/k', GEMINI_CLI_HOME: '/g' }, '/home/pat');
+  assert.deepEqual(moved.map(target => target.file), ['/c/CLAUDE.md', '/x/AGENTS.md', '/k/AGENTS.md', '/g/.gemini/GEMINI.md']);
+  const direct = agentTargets({ SESSIONS_GEMINI_DIR: '/direct-gemini', GEMINI_CLI_HOME: '/g' }, '/home/pat');
+  assert.equal(direct[3].file, '/direct-gemini/GEMINI.md');
 });
 
 console.log('\nsessions init');
@@ -118,6 +123,7 @@ test('writes the note for each installed agent and skips the rest', () => {
   const home = homes('fresh');
   mkdirSync(home.claude, { recursive: true });
   mkdirSync(home.codex, { recursive: true });
+  mkdirSync(home.gemini, { recursive: true });
   writeFileSync(path.join(home.claude, 'CLAUDE.md'), '# Mine\n\nKeep answers short.\n');
 
   const out = ok(['init'], home.env);
@@ -125,16 +131,19 @@ test('writes the note for each installed agent and skips the rest', () => {
   assert.match(lines[0], /^Claude Code {2}.*CLAUDE\.md +added$/);
   assert.match(lines[1], /^Codex {8}.*AGENTS\.md +created$/);
   assert.match(lines[2], /^Kimi Code {4}.*AGENTS\.md +not installed \(no .*kimi\)$/);
+  assert.match(lines[3], /^Gemini CLI {3}.*GEMINI\.md +created$/);
   assert.match(out, /Sessions started from now on will read it\. "sessions init --remove" takes it out again\./);
 
   assert.equal(read(path.join(home.claude, 'CLAUDE.md')), `# Mine\n\nKeep answers short.\n\n${block}`);
   assert.equal(read(path.join(home.codex, 'AGENTS.md')), block);
+  assert.equal(read(path.join(home.gemini, 'GEMINI.md')), block);
   assert.equal(existsSync(home.kimi), false, 'an agent that is not installed gets no directory');
 
   // Again: nothing to do, and nothing rewritten.
   const again = ok(['init'], home.env);
   assert.match(again, /CLAUDE\.md +already up to date\n/);
   assert.match(again, /AGENTS\.md +already up to date\n/);
+  assert.match(again, /GEMINI\.md +already up to date\n/);
   assert.doesNotMatch(again, /Sessions started from now on/);
 });
 
@@ -167,15 +176,16 @@ test('--agent limits it, and an unknown agent is refused', () => {
   const home = homes('one');
   mkdirSync(home.claude, { recursive: true });
   mkdirSync(home.codex, { recursive: true });
+  mkdirSync(home.gemini, { recursive: true });
   const out = ok(['init', '--agent', 'codex'], home.env);
   assert.equal(out.split('\n')[0].startsWith('Codex'), true);
   assert.doesNotMatch(out, /Claude Code/);
   assert.equal(existsSync(path.join(home.claude, 'CLAUDE.md')), false);
-  const rows = JSON.parse(ok(['init', '--agent', 'claude', '--agent', 'codex', '--json'], home.env));
-  assert.deepEqual(rows.map(row => [row.agent, row.change]), [['claude', 'created'], ['codex', 'unchanged']]);
+  const rows = JSON.parse(ok(['init', '--agent', 'claude', '--agent', 'codex', '--agent', 'gemini', '--json'], home.env));
+  assert.deepEqual(rows.map(row => [row.agent, row.change]), [['claude', 'created'], ['codex', 'unchanged'], ['gemini', 'created']]);
   const bad = cli(['init', '--agent', 'cursor'], home.env);
   assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /Unknown agent "cursor"\. Expected one of: claude, codex, kimi\./);
+  assert.match(bad.stderr, /Unknown agent "cursor"\. Expected one of: claude, codex, kimi, gemini\./);
 });
 
 test('says when the note will not be read or repeats older text', () => {
@@ -193,7 +203,7 @@ test('with no agent installed there is nothing to do', () => {
   const home = homes('none');
   const result = cli(['init'], home.env);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /No Claude Code, Codex or Kimi Code installation was found/);
+  assert.match(result.stderr, /No Claude Code, Codex, Kimi Code or Gemini CLI installation was found/);
   assert.equal(existsSync(home.base), false);
 });
 

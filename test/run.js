@@ -15,7 +15,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // What each suite covers, in the order they run.
 const SUITES = {
   cli: 'every command against a few transcripts',
-  sources: 'reading Claude Code, Codex and Kimi sessions',
+  sources: 'reading Claude Code, Codex, Kimi and Gemini CLI sessions',
   transcripts: 'subagents, compressed rollouts, damaged files',
   desktop: 'sessions of the Claude desktop app',
   search: 'search without an index',

@@ -85,7 +85,7 @@ function formatSize(bytes) {
   return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
 }
 
-// An agent is named the way the command line prints it: [claude], [codex], [kimi].
+// An agent is named the way the command line prints it: [claude], [codex], [kimi], [gemini].
 function sourceTag(source) {
   return element('span', `tag tag-${source}`, `[${source}]`);
 }
@@ -155,7 +155,7 @@ function indexSessions() {
   state.projectOrder = [...latest.keys()].sort((a, b) => latest.get(b) - latest.get(a) || a.localeCompare(b));
   state.projectLabels = projectLabels(state.projectOrder);
 
-  const known = ['claude', 'codex', 'kimi'];
+  const known = ['claude', 'codex', 'kimi', 'gemini'];
   const present = new Set(state.sessions.map(session => session.source));
   state.sourceOrder = [...known.filter(source => present.has(source)), ...[...present].filter(source => !known.includes(source)).sort()];
   if (state.source !== 'all' && !present.has(state.source)) state.source = 'all';

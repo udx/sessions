@@ -88,7 +88,7 @@ const loose = [
 // of, since Codex's conversation folders are under the person's Documents.
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
-  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key.startsWith('CODEX') || key.startsWith('KIMI') || key === 'ELASTICSEARCH_URL') delete env[key];
+  if (key.startsWith('SESSIONS_') || key.startsWith('CLAUDE') || key.startsWith('CODEX') || key.startsWith('KIMI') || key.startsWith('GEMINI') || key === 'ELASTICSEARCH_URL') delete env[key];
 }
 Object.assign(env, {
   NO_COLOR: '1',
@@ -98,6 +98,7 @@ Object.assign(env, {
   SESSIONS_CLAUDE_DESKTOP_DIR: '',
   SESSIONS_CODEX_DIR: path.join(root, 'codex'),
   SESSIONS_KIMI_DIR: path.join(root, 'kimi'),
+  SESSIONS_GEMINI_DIR: path.join(root, 'gemini'),
   SESSIONS_CONFIG: path.join(root, 'absent.yaml')
 });
 const server = spawn(process.execPath, [CLI, '--serve', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
